@@ -139,10 +139,10 @@ class SeatLockApp {
     let discountedBase = subtotal;
     if (hasPromo) {
       discount = Math.round(subtotal * 0.15 * 100) / 100;
-      discountedBase = (subtotal - discount).toFixed(2);
+      discountedBase = Number((subtotal - discount).toFixed(2));
     }
     const rawTotal = discountedBase + serviceFee;
-    const total = Number(rawTotal);
+    const total = Number(rawTotal.toFixed(2));
     const exceedsBounds = Number.isFinite(total) && total > this.maxTotal;
     const centDrift = Number.isFinite(total) && Math.abs(total * 100 - Math.round(total * 100)) > 0.000001;
     const invalid = Number.isNaN(total) || exceedsBounds || centDrift;
@@ -214,6 +214,10 @@ class SeatLockApp {
     };
     this.bookings.push(booking);
     this.lastBooking = booking;
+    this.selectedSeats = [];
+    this.appliedPromo = "";
+    this.promoCode = "";
+    this.promoInputEl.value = "";
     this.render();
     const noun = bookingSeats.length === 1 ? " seat" : " seats";
     this.showToast("Booking " + booking.id + " confirmed — " + bookingSeats.length + noun + " secured.", "success");
@@ -227,13 +231,16 @@ class SeatLockApp {
       return;
     }
     const selected = this.selectedSeats;
-    for (let i = 0; i < selected.length - 1; i += 1) {
-      const seat = this.getSeat(selected[i]);
+    selected.forEach((seatId) => {
+      const seat = this.getSeat(seatId);
       if (seat && seat.status === "SELECTED") {
         seat.status = "AVAILABLE";
       }
-    }
+    });
     this.selectedSeats = [];
+    this.appliedPromo = "";
+    this.promoCode = "";
+    this.promoInputEl.value = "";
     this.checkForOrphanedSeats();
     this.render();
     this.showToast("Selection released.", "info");
@@ -286,90 +293,67 @@ class SeatLockApp {
       this.selectedSeatsEl.appendChild(empty);
       return;
     }
+    const list = document.createElement("div");
+    list.className = "selected-list";
     this.selectedSeats.forEach((seatId) => {
       const seat = this.getSeat(seatId);
-      if (!seat) {
-        return;
-      }
-      const chip = document.createElement("span");
-      chip.className = "seat-chip chip-" + seat.tier.toLowerCase();
-      if (seat.status === "BOOKED") {
-        chip.classList.add("booked");
-      }
-      chip.textContent = seat.id + " · $" + seat.price;
-      this.selectedSeatsEl.appendChild(chip);
+      if (!seat) return;
+      const chip = document.createElement("div");
+      chip.className = "selected-chip";
+      const info = document.createElement("span");
+      info.textContent = seat.id + " (" + seat.tier + ") - $" + seat.price;
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "remove-seat";
+      removeBtn.textContent = "×";
+      removeBtn.setAttribute("aria-label", "Remove seat " + seat.id);
+      removeBtn.addEventListener("click", () => this.toggleSeat(seat.id));
+      chip.append(info, removeBtn);
+      list.appendChild(chip);
     });
+    this.selectedSeatsEl.appendChild(list);
   }
 
   renderPricing(pricing) {
-    this.subtotalEl.textContent = this.formatCurrency(pricing.subtotal);
-    this.feeEl.textContent = this.formatCurrency(pricing.serviceFee);
-    if (pricing.discount > 0) {
-      this.discountEl.textContent = "-" + this.formatCurrency(pricing.discount);
-      this.discountEl.classList.add("has-discount");
+    this.subtotalEl.textContent = "$" + pricing.subtotal.toFixed(2);
+    this.feeEl.textContent = "$" + pricing.serviceFee.toFixed(2);
+    this.discountEl.textContent = "-$" + pricing.discount.toFixed(2);
+    this.totalEl.textContent = "$" + pricing.total.toFixed(2);
+    if (pricing.invalid) {
+      this.totalRowEl.classList.add("is-invalid");
     } else {
-      this.discountEl.textContent = this.formatCurrency(0);
-      this.discountEl.classList.remove("has-discount");
+      this.totalRowEl.classList.remove("is-invalid");
     }
-    this.totalEl.textContent = this.formatCurrency(pricing.total);
-    this.totalRowEl.classList.toggle("is-invalid", pricing.invalid);
   }
 
   renderControls() {
-    this.remainingEl.textContent = String(this.availableSeats);
-    this.remainingCardEl.classList.toggle("is-negative", this.availableSeats < 0);
-    this.confirmBtnEl.disabled = this.selectedSeats.length === 0;
-    this.releaseBtnEl.disabled = this.selectedSeats.length === 0;
+    this.remainingEl.textContent = this.availableSeats;
+    const hasSelected = this.selectedSeats.length > 0;
+    this.confirmBtnEl.disabled = !hasSelected || (this.pricing && this.pricing.invalid);
+    this.releaseBtnEl.disabled = !hasSelected && !this.seats.some((s) => s.status === "SELECTED");
   }
 
   setPromoFeedback(text, type) {
-    this.promoFeedback = { text: text, type: type };
-    if (!this.promoMessageEl) {
-      return;
-    }
-    this.promoMessageEl.textContent = text;
-    this.promoMessageEl.className = "promo-feedback " + (type === "success" ? "is-success" : type === "error" ? "is-error" : "is-neutral");
-    this.promoInputEl.classList.toggle("has-error", type === "error");
-    this.promoInputEl.setAttribute("aria-invalid", type === "error" ? "true" : "false");
+    this.promoFeedback = { text, type };
+    this.renderPromoFeedback();
   }
 
   renderPromoFeedback() {
-    this.setPromoFeedback(this.promoFeedback.text, this.promoFeedback.type);
+    this.promoMessageEl.textContent = this.promoFeedback.text;
+    this.promoMessageEl.className = "promo-feedback is-" + this.promoFeedback.type;
   }
 
-  formatCurrency(value) {
-    const amount = Number(value);
-    if (Number.isNaN(amount)) {
-      return "$NaN";
-    }
-    return "$" + amount.toFixed(2);
-  }
-
-  showToast(message, type) {
-    if (!this.toastRegionEl) {
-      return;
-    }
+  showToast(message, type = "info") {
     const toast = document.createElement("div");
-    toast.className = "toast toast-" + (type || "info");
-    const dot = document.createElement("span");
-    dot.className = "toast-dot";
-    dot.setAttribute("aria-hidden", "true");
-    const text = document.createElement("span");
-    text.textContent = message;
-    toast.append(dot, text);
+    toast.className = "toast toast-" + type;
+    toast.textContent = message;
     this.toastRegionEl.appendChild(toast);
-    while (this.toastRegionEl.children.length > 3) {
-      this.toastRegionEl.removeChild(this.toastRegionEl.firstElementChild);
-    }
-    window.setTimeout(() => {
-      toast.classList.add("is-leaving");
-      window.setTimeout(() => {
-        if (toast.parentNode) {
-          toast.parentNode.removeChild(toast);
-        }
-      }, 220);
-    }, 2800);
+    setTimeout(() => {
+      toast.remove();
+    }, 3000);
   }
 }
 
-window.__APP__ = new SeatLockApp();
+document.addEventListener("DOMContentLoaded", () => {
+  window.seatLockApp = new SeatLockApp();
+});
